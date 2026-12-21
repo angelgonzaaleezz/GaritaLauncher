@@ -1,0 +1,60 @@
+# Build and dependency caches
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+.toolchain/
+coverage/
+*.log
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+.cargo/credentials
+.cargo/credentials.toml
+.aws/
+.codex/
+.agents/
+
+# Local launcher data and Minecraft installations
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+instances/
+backups/
+saves/
+mods/
+libraries/
+runtime/
+assets/objects/
+crash-reports/
+launcher_profiles.json
+launcher_accounts.json
+
+# Downloaded game/content files and compiled installers
+*.jar
+*.mrpack
+*.zip
+*.tar.gz
+*.deb
+*.rpm
+*.AppImage
+*.dmg
+*.msi
+*.exe
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
