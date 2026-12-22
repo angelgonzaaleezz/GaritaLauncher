@@ -193,7 +193,10 @@ impl Store {
             &old.loader,
             &old.loader_version,
         )?;
-        copy_tree(&self.directory(id)?, &self.directory(&new.id)?)?;
+        if let Err(error) = copy_tree(&self.directory(id)?, &self.directory(&new.id)?) {
+            self.discard_new(&new.id)?;
+            return Err(error);
+        }
         if old.installed {
             self.installed(&new.id)?;
         }
@@ -391,17 +394,21 @@ impl Store {
     }
     pub fn log(&self, id: &str) -> Result<String> {
         let directory = self.directory(id)?;
-        let path = directory.join("garita.log");
-        if !path.exists() {
-            return Ok(String::new());
-        }
+        let path = if directory.join("garita.log").is_file() {
+            directory.join("garita.log")
+        } else {
+            directory.join("logs/latest.log")
+        };
         use std::io::{Read, Seek, SeekFrom};
-        let mut file = fs::File::open(path)?;
-        let size = file.metadata()?.len();
-        file.seek(SeekFrom::Start(size.saturating_sub(256 * 1024)))?;
-        let mut bytes = vec![];
-        file.read_to_end(&mut bytes)?;
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        let mut text = String::new();
+        if path.is_file() {
+            let mut file = fs::File::open(path)?;
+            let size = file.metadata()?.len();
+            file.seek(SeekFrom::Start(size.saturating_sub(256 * 1024)))?;
+            let mut bytes = vec![];
+            file.take(256 * 1024).read_to_end(&mut bytes)?;
+            text = String::from_utf8_lossy(&bytes).into_owned();
+        }
         if let Ok(reports) = fs::read_dir(directory.join("crash-reports")) {
             let recent = reports
                 .flatten()

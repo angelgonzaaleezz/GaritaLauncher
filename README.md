@@ -12,9 +12,12 @@ GaritaLauncher is a free, open-source desktop launcher for **Minecraft Java Edit
 - Vanilla, Fabric, Forge and NeoForge installation support, with automatic Java detection and managed Java runtimes.
 - Microsoft-authenticated Premium accounts and persistent local Offline profiles for authorized Minecraft installations.
 - Modrinth catalog with version and loader filtering, declared dependency resolution and compatible mod updates.
-- CurseForge browsing on the official website, local file imports and import of downloaded modpack instance folders, with optional authorized API integration.
-- MRPACK import and export, reusable mod collections, mod toggles and profile duplication.
-- World backups, mod-update rollback, crash log analysis, screenshots and playtime statistics.
+- CurseForge search via ModDex, direct installation from verified matching Modrinth projects, Modpack Index and MCIM fallbacks, official download pages and optional authorized API integration.
+- MRPACK import/export, CurseForge ZIP manifest export and import, reusable editable mod collections, dependency-aware mod toggles and removal with backups.
+- SmartMods local metadata diagnostics for Fabric, Forge and NeoForge, duplicate mod IDs, missing dependencies and declared conflicts.
+- World backups, SafeUpdate repair and rollback, Comeback update summaries, crash log analysis, screenshots and playtime statistics.
+- GitHub release checks and checksum-verified installer downloads directly from Settings.
+- OptiFine support via import of a compatible official Forge JAR supplied by the user.
 - Customizable accent colors, searchable dark selectors and keyboard navigation. Available in Catalan, Spanish and English.
 
 ## Screenshots
@@ -27,7 +30,7 @@ Screenshots were captured from the application using isolated test data.
 
 ## Installation
 
-The [GitHub Actions workflow](https://github.com/angelgonzaaleezz/GaritaLauncher/actions/workflows/build.yml) builds distributable artifacts for Linux, Windows and macOS. Download the corresponding artifact from a successful workflow run, or build locally using the instructions below.
+Download an installer from [GitHub Releases](https://github.com/angelgonzaaleezz/GaritaLauncher/releases/latest). The [GitHub Actions workflow](https://github.com/angelgonzaaleezz/GaritaLauncher/actions/workflows/build.yml) builds and attaches Linux, Windows and macOS installers with SHA-256 checksums. Settings can check for newer stable releases and download a verified installer for manual installation.
 
 | Platform | Package |
 | --- | --- |
@@ -38,14 +41,14 @@ The [GitHub Actions workflow](https://github.com/angelgonzaaleezz/GaritaLauncher
 For Debian/Ubuntu, install the locally built package:
 
 ```sh
-sudo apt install ./src-tauri/target/release/bundle/deb/GaritaLauncher_0.1.0_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/GaritaLauncher_1.0.0_amd64.deb
 ```
 
 For the portable Linux AppImage:
 
 ```sh
-chmod +x ./src-tauri/target/release/bundle/appimage/GaritaLauncher_0.1.0_amd64.AppImage
-./src-tauri/target/release/bundle/appimage/GaritaLauncher_0.1.0_amd64.AppImage
+chmod +x ./src-tauri/target/release/bundle/appimage/GaritaLauncher_1.0.0_amd64.AppImage
+./src-tauri/target/release/bundle/appimage/GaritaLauncher_1.0.0_amd64.AppImage
 ```
 
 If FUSE is unavailable, set `APPIMAGE_EXTRACT_AND_RUN=1` when running the AppImage.
@@ -61,13 +64,19 @@ If FUSE is unavailable, set `APPIMAGE_EXTRACT_AND_RUN=1` when running the AppIma
 
 **Offline** saves a local player name and permits local play with a complete, authorized Minecraft installation. Authenticated multiplayer services require a valid Premium session. The user must have permission to use their copy of Minecraft. See the [Minecraft EULA](https://www.minecraft.net/en-us/eula).
 
+## SmartMods and SmartPacks
+
+Open an installation to inspect local mod metadata, check compatible updates, toggle or remove mods, and create, rename, replace or delete reusable collections. Removing a mod creates a backup. Managed dependencies are checked before changes; local JAR metadata can reveal duplicate IDs and missing dependencies, but cannot predict all runtime conflicts.
+
+Export an MRPACK for Modrinth-managed content or a CurseForge ZIP manifest for exact CurseForge-managed mods. Both formats keep configuration overrides and reference authorized files without bundling game binaries or unmanaged mods. Imported MRPACK files are matched to Modrinth by their hashes when possible. For compatible OptiFine versions, download the JAR from the [official OptiFine site](https://optifine.net/downloads) and import it into a matching Forge installation.
+
 ## CurseForge integration
 
-The default CurseForge workflow opens the official CurseForge website and imports files downloaded by the user. Mods, shaders, resource packs, worlds and downloaded modpack instance folders are supported. Choose the correct Minecraft version and loader for local content.
+Without a CurseForge key, the mod and modpack catalog uses [ModDex](https://moddex.gg/api/docs), with [Modpack Index](https://www.modpackindex.com/api) as an alternative. When the same project has a compatible release on Modrinth, GaritaLauncher installs that release and its required dependencies through the official Modrinth API. Mods exclusive to CurseForge may use the [MCIM](https://www.mcimirror.top/) metadata mirror when third-party distribution is explicitly permitted. Downloads are verified by hash and size. MCIM can be unavailable, and CurseForge announced API-key authentication for direct CDN downloads. The official compatible file page and local import remain available for exclusive content. Shaders and resource packs use Modpack Index and matching Modrinth releases when available; worlds can be browsed on the official website.
 
 CurseForge ZIP manifests referencing external files require those files to be obtained through an authorized distribution method. Install the pack with the official CurseForge app and use **Import instance folder** to copy the downloaded files into a separate GaritaLauncher installation. Manually imported mods are updated manually.
 
-The [official CurseForge API](https://docs.curseforge.com/rest-api/) requires authorization and a non-transferable developer key. An optional API connection is available for authorized users. Existing keys are withheld from the frontend when settings are loaded. GaritaLauncher does not embed a shared key, derive restricted download URLs, or redistribute mods. Third-party distribution restrictions are respected. Fully automated integration without user configuration requires an approved credential-management solution under the [API terms](https://support.curseforge.com/support/solutions/articles/9000207405-curse-forge-3rd-party-api-terms-and-conditions).
+The [official CurseForge API](https://docs.curseforge.com/rest-api/) requires authorization and a non-transferable developer key. Configuring an authorized key switches the CurseForge catalog to the official API and authenticates official CDN downloads using the `x-api-key` header. Existing keys are withheld from the frontend when settings are loaded. GaritaLauncher does not embed a shared key, derive restricted download URLs, or redistribute mods. Third-party distribution restrictions are respected. Fully automated integration without user configuration requires an approved credential-management solution under the [API terms](https://support.curseforge.com/support/solutions/articles/9000207405-curse-forge-3rd-party-api-terms-and-conditions).
 
 ## Development and compilation
 
@@ -129,7 +138,7 @@ GaritaLauncher downloads game files at runtime from official services. This repo
 
 ## Project status
 
-The current development version is **0.1.0**. Linux builds, local installation management, official game preparation, Java detection, modern loader preparation, Modrinth dependencies, backups, local imports and the native UI have been tested. Full Microsoft-authenticated gameplay, the optional CurseForge API connection and cross-platform installer testing require further validation. See [PROGRESS.md](PROGRESS.md) for development notes.
+Version **1.0.0** includes the installation manager, content catalogs, SmartMods, SmartPacks, backups, Crash Doctor, collections and release update checks. Linux compilation and local integration tests have been exercised, including direct installation from matching Modrinth projects. Full Premium gameplay requires an approved Microsoft client ID and a licensed account. Exclusive CurseForge downloads require an authorized API key when the CDN enforces authentication or the mirror is unavailable. OptiFine is limited to user-supplied compatible Forge JARs. Cross-platform builds are tracked in GitHub Actions. See [PROGRESS.md](PROGRESS.md) for validation details.
 
 ## License
 

@@ -2,6 +2,104 @@ use garita::{catalog, engine, storage::Store, util};
 use std::fs;
 
 #[test]
+fn smartmods_collections_and_curseforge_export_are_safe() {
+    use std::io::{Read, Write};
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path().to_path_buf()).unwrap();
+    let profile = store
+        .create("SmartMods", "1.21.1", "fabric", "0.16.10")
+        .unwrap();
+    let root = store.directory(&profile.id).unwrap();
+    let make_mod = |name: &str, data: serde_json::Value| {
+        let path = temp.path().join(name);
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        writer
+            .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(data.to_string().as_bytes()).unwrap();
+        writer.finish().unwrap();
+        path
+    };
+    let parent = make_mod(
+        "parent.jar",
+        serde_json::json!({"id":"parent","depends":{"library":"*"}}),
+    );
+    let dep = make_mod("library.jar", serde_json::json!({"id":"library"}));
+    let wrong = store
+        .create("Forge profile", "1.21.1", "forge", "52.1.22")
+        .unwrap();
+    assert!(catalog::import_local_content(&store, &wrong.id, "mod", &parent).is_err());
+    catalog::import_local_content(&store, &profile.id, "mod", &parent).unwrap();
+    assert!(garita::mod_audit::audit(&store, &profile.id)
+        .unwrap()
+        .findings
+        .iter()
+        .any(|finding| finding.contains("library")));
+    catalog::import_local_content(&store, &profile.id, "mod", &dep).unwrap();
+    assert!(garita::mod_audit::audit(&store, &profile.id)
+        .unwrap()
+        .findings
+        .is_empty());
+    let mut items = Vec::new();
+    for (name, project, version, requires) in [
+        ("parent.jar", "100", "101", vec!["200"]),
+        ("library.jar", "200", "201", vec![]),
+    ] {
+        let path = root.join("mods").join(name);
+        items.push(serde_json::json!({"project":project,"version":version,"name":name,"file":name,"url":"https://edge.forgecdn.net/files/0/1/a.jar","sha1":util::digest(&path,"sha1").unwrap(),"sha512":"","size":fs::metadata(path).unwrap().len(),"source":"curseforge","kind":"mod","conflicts":[],"requires":requires}));
+    }
+    util::write_json(&root.join("garita-content.json"), &serde_json::json!(items)).unwrap();
+    assert!(catalog::toggle_mod(&store, &profile.id, "library.jar").is_err());
+    assert!(catalog::remove_mod(&store, &profile.id, "library.jar").is_err());
+    let collection = catalog::save_collection(&store, &profile.id, "Original").unwrap();
+    catalog::rename_collection(&store, &collection.id, "Renamed").unwrap();
+    assert_eq!(catalog::collections(&store).unwrap()[0].name, "Renamed");
+    catalog::edit_collection(&store, &profile.id, "Edited", Some(&collection.id)).unwrap();
+    assert_eq!(catalog::collections(&store).unwrap()[0].id, collection.id);
+    catalog::delete_collection(&store, &collection.id).unwrap();
+    assert!(catalog::collections(&store).unwrap().is_empty());
+    let pack = temp.path().join("pack.zip");
+    catalog::export_pack(&store, &profile.id, &pack).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(pack).unwrap()).unwrap();
+    let mut text = String::new();
+    zip.by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
+    assert!(zip.by_name("mods/parent.jar").is_err());
+    catalog::toggle_mod(&store, &profile.id, "parent.jar").unwrap();
+    catalog::toggle_mod(&store, &profile.id, "library.jar").unwrap();
+    assert!(catalog::toggle_mod(&store, &profile.id, "parent.jar.disabled").is_err());
+    catalog::toggle_mod(&store, &profile.id, "library.jar.disabled").unwrap();
+    catalog::toggle_mod(&store, &profile.id, "parent.jar.disabled").unwrap();
+    catalog::remove_mod(&store, &profile.id, "parent.jar").unwrap();
+    assert!(!root.join("mods/parent.jar").exists());
+    let backup = store.backups(&profile.id, "mods").unwrap().remove(0);
+    catalog::restore_mods(&store, &profile.id, &backup).unwrap();
+    assert!(root.join("mods/parent.jar").is_file());
+    assert_eq!(catalog::installed(&store, &profile.id).unwrap().len(), 2);
+}
+
+#[test]
+fn crash_doctor_reads_reports_without_launcher_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path().to_path_buf()).unwrap();
+    let profile = store.create("Crash", "1.21.1", "vanilla", "").unwrap();
+    let reports = store.directory(&profile.id).unwrap().join("crash-reports");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(
+        reports.join("crash.txt"),
+        "java.lang.OutOfMemoryError: Java heap space",
+    )
+    .unwrap();
+    let log = store.log(&profile.id).unwrap();
+    assert!(log.contains("OutOfMemoryError"));
+    assert!(!catalog::doctor(&log).is_empty());
+}
+
+#[test]
 fn profiles_are_isolated_and_backups_restore() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path().to_path_buf()).unwrap();
@@ -398,6 +496,14 @@ fn curseforge_fallback_imports_local_content_without_a_key() {
         "A & B"
     );
     assert!(catalog::curseforge_website("bad", "").is_err());
+    assert_eq!(
+        catalog::curseforge_project_website("mod", "ftb-chunks-forge")
+            .unwrap()
+            .as_str(),
+        "https://www.curseforge.com/minecraft/mc-mods/ftb-chunks-forge"
+    );
+    assert!(catalog::curseforge_project_website("mod", "../bad").is_err());
+    assert!(catalog::curseforge_project_website("bad", "project").is_err());
 
     let create_zip = |name: &str, entry: &str| {
         let path = dir.path().join(name);
@@ -464,6 +570,195 @@ fn curseforge_fallback_imports_local_content_without_a_key() {
         .to_string()
         .contains("downloaded instance folder"));
     assert_eq!(store.profiles().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "Queries the public CurseForge catalogs"]
+fn curseforge_index_search_without_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf()).unwrap();
+    let profile = store
+        .create("Index test", "1.21.1", "neoforge", "")
+        .unwrap();
+    let first = catalog::search_page(&store, "", "mod", "curseforge", Some(&profile), 0).unwrap();
+    assert!(first.has_more);
+    let second = catalog::search_page(&store, "", "mod", "curseforge", Some(&profile), 24).unwrap();
+    assert!(!first.items.is_empty() && !second.items.is_empty());
+    assert_ne!(first.items[0].id, second.items[0].id);
+    for (kind, query, expected) in [
+        ("mod", "FTB Chunks", "FTB Chunks"),
+        ("modpack", "All the Mods 10", "All the Mods 10"),
+        ("shader", "Complementary", "Complementary"),
+        ("resourcepack", "Faithful", "Faithful"),
+    ] {
+        let filter = (kind == "mod").then_some(&profile);
+        let projects = catalog::search(&store, query, kind, "curseforge", filter, 0).unwrap();
+        let project = projects
+            .iter()
+            .find(|p| p.title.contains(expected))
+            .unwrap();
+        assert!(
+            project.source == "curseforge-index"
+                || (kind == "mod" && project.source == "curseforge-mcim")
+                || (matches!(kind, "mod" | "modpack") && project.source == "curseforge-moddex")
+        );
+        assert_eq!(project.kind, kind);
+        if project.source != "curseforge-moddex" {
+            assert!(!project.author.is_empty());
+        }
+        assert_eq!(
+            catalog::curseforge_project_website(kind, &project.id)
+                .unwrap()
+                .host_str(),
+            Some("www.curseforge.com")
+        );
+    }
+    let results =
+        catalog::search(&store, "FTB Chunks", "mod", "curseforge", Some(&profile), 0).unwrap();
+    assert!(catalog::install(
+        &store,
+        &profile.id,
+        &results[0].id,
+        "mod",
+        "curseforge-index",
+        &|_, _, _| {}
+    )
+    .is_err());
+}
+
+#[test]
+#[ignore = "Downloads JourneyMap through the verified alternate Modrinth publication"]
+fn curseforge_installs_journeymap_without_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf()).unwrap();
+    let profile = store.create("Direct test", "26.4.1", "forge", "").unwrap();
+    let dir = store.directory(&profile.id).unwrap();
+    fs::write(dir.join("mods/old-journeymap.jar"), b"old").unwrap();
+    fs::write(dir.join("garita-content.json"), serde_json::json!([{
+        "project":"32274", "version":"1", "name":"JourneyMap", "file":"old-journeymap.jar", "url":"https://edge.forgecdn.net/files/0/1/old.jar", "sha1":"", "sha512":"", "size":3, "source":"curseforge", "kind":"mod", "conflicts":[], "requires":[]
+    }]).to_string()).unwrap();
+    let projects =
+        catalog::search(&store, "JourneyMap", "mod", "curseforge", Some(&profile), 0).unwrap();
+    let project = projects
+        .iter()
+        .find(|p| p.install_id.as_deref() == Some("32274"))
+        .unwrap_or_else(|| {
+            panic!("JourneyMap must be directly installable from the catalog: {projects:?}")
+        });
+    catalog::install(
+        &store,
+        &profile.id,
+        project.install_id.as_deref().unwrap(),
+        "mod",
+        "curseforge",
+        &|_, _, _| {},
+    )
+    .unwrap();
+    let items = catalog::installed(&store, &profile.id).unwrap();
+    let item = items
+        .iter()
+        .find(|item| item.curseforge_project.as_deref() == Some("32274"))
+        .unwrap();
+    assert_eq!(item.source, "modrinth");
+    assert_eq!(item.project, "lfHFW1mp");
+    assert!(!dir.join("mods/old-journeymap.jar").exists());
+    assert_eq!(items.len(), 1);
+    let path = store
+        .directory(&profile.id)
+        .unwrap()
+        .join("mods")
+        .join(&item.file);
+    assert!(item.file.contains("26.4.1"));
+    assert_eq!(util::digest(&path, "sha1").unwrap(), item.sha1);
+    assert_eq!(fs::metadata(path).unwrap().len(), item.size);
+}
+
+#[test]
+#[ignore = "Downloads JourneyMap and its dependencies through official Modrinth releases"]
+fn curseforge_installs_required_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf()).unwrap();
+    let profile = store
+        .create("Dependency test", "26.4.1", "fabric", "")
+        .unwrap();
+    catalog::install(
+        &store,
+        &profile.id,
+        "32274",
+        "mod",
+        "curseforge",
+        &|_, _, _| {},
+    )
+    .unwrap();
+    let items = catalog::installed(&store, &profile.id).unwrap();
+    let journey = items
+        .iter()
+        .find(|item| item.project == "lfHFW1mp")
+        .unwrap();
+    assert_eq!(journey.curseforge_project.as_deref(), Some("32274"));
+    assert!(journey.requires.contains(&"P7dR8mSH".to_owned()));
+    let dependency = items
+        .iter()
+        .find(|item| item.project == "P7dR8mSH")
+        .unwrap();
+    let path = store
+        .directory(&profile.id)
+        .unwrap()
+        .join("mods")
+        .join(&dependency.file);
+    assert_eq!(util::digest(&path, "sha1").unwrap(), dependency.sha1);
+}
+
+#[test]
+#[ignore = "Queries the official download page for a CurseForge-only mod"]
+fn exclusive_curseforge_mod_has_compatible_download_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf()).unwrap();
+    let profile = store.create("FTB test", "1.21.1", "neoforge", "").unwrap();
+    let url = catalog::compatible_curseforge_page(&profile, "314906").unwrap();
+    assert_eq!(url.host_str(), Some("www.curseforge.com"));
+    assert!(url
+        .path()
+        .starts_with("/minecraft/mc-mods/ftb-chunks-forge/download/"));
+}
+
+#[test]
+#[ignore = "Downloads a shader from the matching Modrinth publication"]
+fn curseforge_installs_linked_shader() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf()).unwrap();
+    let profile = store.create("Shader test", "1.21.1", "fabric", "").unwrap();
+    let projects = catalog::search(
+        &store,
+        "Complementary Reimagined",
+        "shader",
+        "curseforge",
+        Some(&profile),
+        0,
+    )
+    .unwrap();
+    let project = projects
+        .iter()
+        .find(|p| p.title.to_lowercase().contains("reimagined") && p.install_id.is_some())
+        .unwrap();
+    catalog::install(
+        &store,
+        &profile.id,
+        project.install_id.as_deref().unwrap(),
+        "shader",
+        "curseforge",
+        &|_, _, _| {},
+    )
+    .unwrap();
+    let items = catalog::installed(&store, &profile.id).unwrap();
+    let shader = items.iter().find(|item| item.kind == "shader").unwrap();
+    assert_eq!(shader.source, "modrinth");
+    let path = store
+        .directory(&profile.id)
+        .unwrap()
+        .join("shaderpacks")
+        .join(&shader.file);
+    assert_eq!(util::digest(&path, "sha1").unwrap(), shader.sha1);
 }
 
 #[test]

@@ -12,7 +12,10 @@ use std::{
 
 pub fn http() -> Result<Client> {
     Ok(Client::builder()
-        .user_agent("AnggoLabs/GaritaLauncher/0.1.0")
+        .user_agent(concat!(
+            "AnggoLabs/GaritaLauncher/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
         .build()?)

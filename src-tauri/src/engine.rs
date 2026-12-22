@@ -710,7 +710,7 @@ pub fn launch(
             prepared.natives.to_string_lossy().into_owned(),
         ),
         ("launcher_name", "GaritaLauncher".into()),
-        ("launcher_version", "0.1.0".into()),
+        ("launcher_version", env!("CARGO_PKG_VERSION").into()),
         ("classpath", prepared.classpath.clone()),
         (
             "library_directory",

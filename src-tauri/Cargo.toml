@@ -1,6 +1,6 @@
 [package]
 name = "garita-launcher"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "Minecraft Java Edition launcher by Anggo Labs"
@@ -41,3 +41,4 @@ flate2 = "1"
 tar = "0.4"
 open = "5"
 tempfile = "3"
+toml = "1"

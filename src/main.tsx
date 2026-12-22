@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import appPackage from "../package.json";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -44,6 +45,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   UserRound,
   X,
   Zap,
@@ -95,8 +97,11 @@ type Project = {
   author: string;
   kind: string;
   source: string;
+  installId?: string;
 };
 type Version = { id: string; type: string; releaseTime: string };
+type UpdateReport = { available: string[]; unavailable: string[] };
+type LauncherRelease = { current: string; latest: string; available: boolean; assets: { name: string; size: number; sha256: string }[] };
 type Manifest = {
   latest: { release: string; snapshot: string };
   versions: Version[];
@@ -272,6 +277,7 @@ function App() {
   const [popular, setPopular] = useState<Project[]>([]);
   const [popularError, setPopularError] = useState("");
   const [popularLoading, setPopularLoading] = useState(true);
+  const [comebackReport, setComebackReport] = useState<UpdateReport | null>(null);
   const popularRequest = useRef(0);
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -296,6 +302,7 @@ function App() {
     setModal("account");
   };
   const profile = snapshot.profiles.find((p) => p.id === selected);
+  useEffect(() => setComebackReport(null), [selected]);
   const refresh = async () => {
     if (!native) return;
     const data = await api<Snapshot>("snapshot");
@@ -413,11 +420,11 @@ function App() {
         },
       );
   };
-  const exportPack = async () => {
+  const exportPack = async (format: "mrpack" | "zip" = "mrpack") => {
     if (!profile) return;
     const path = await save({
-      defaultPath: profile.name + ".mrpack",
-      filters: [{ name: "Modrinth", extensions: ["mrpack"] }],
+      defaultPath: profile.name + "." + format,
+      filters: [{ name: format === "zip" ? "CurseForge" : "Modrinth", extensions: [format] }],
     });
     if (path)
       void run(t.export, () => api("export_pack", { id: profile.id, path }));
@@ -524,7 +531,7 @@ function App() {
           </button>
         </div>
         <div className="window-actions">
-          <span className="version-pill">v0.1.0</span>
+          <span className="version-pill">v{appPackage.version}</span>
           <IconButton
             title="Minimize"
             onClick={() => native && void getCurrentWindow().minimize()}
@@ -751,6 +758,7 @@ function App() {
             </div>
             {profile?.lastPlayed &&
               Date.now() / 1000 - profile.lastPlayed > 30 * 86400 && (
+                <>
                 <div className="banner comeback">
                   <History size={19} />
                   <strong>{t.comeback}</strong>
@@ -759,11 +767,14 @@ function App() {
                   </span>
                   <button
                     className="text-button"
-                    onClick={() => manage("mods")}
+                    disabled={!!busy}
+                    onClick={() => void run(t.checkUpdates, () => api<UpdateReport>("check_mod_updates", { id: profile.id }), setComebackReport)}
                   >
-                    {t.updated}
+                    {t.checkUpdates}
                   </button>
                 </div>
+                {comebackReport && <UpdateReportView report={comebackReport} t={t} />}
+                </>
               )}
             <div className="quick-strip">
               <div className="quick-info">
@@ -797,6 +808,8 @@ function App() {
             settings={settings}
             setSettings={setSettings}
             curseforgeConfigured={snapshot.curseforgeConfigured}
+            run={run}
+            busy={!!busy}
             onSave={(clearCurseforgeKey = false) =>
               void run(t.save, () =>
                 api("save_settings", { settings, clearCurseforgeKey }),
@@ -1376,6 +1389,8 @@ function SettingsPage({
   settings,
   setSettings,
   curseforgeConfigured,
+  run,
+  busy,
   onSave,
   browseCurseForge,
   back,
@@ -1384,12 +1399,20 @@ function SettingsPage({
   settings: Settings;
   setSettings: (s: Settings) => void;
   curseforgeConfigured: boolean;
+  run: Run;
+  busy: boolean;
   onSave: (clearCurseforgeKey?: boolean) => void;
   browseCurseForge: () => void;
   back: () => void;
 }) {
   const change = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setSettings({ ...settings, [key]: value });
+  const [launcherRelease, setLauncherRelease] = useState<LauncherRelease | null | undefined>(undefined);
+  const [downloadedUpdate, setDownloadedUpdate] = useState("");
+  const getUpdate = async (name: string) => {
+    const path = await save({ defaultPath: name });
+    if (path) void run(t.downloadUpdate, () => api("download_launcher_update", { name, path }), () => setDownloadedUpdate(path));
+  };
   return (
     <>
       <PageHeading title={t.settings} description={t.settingDesc} back={back}>
@@ -1546,9 +1569,27 @@ function SettingsPage({
           </details>
           <div className="about">
             <Brand />
-            <p>0.1.0 · Anggo Labs · MIT</p>
+            <p>{appPackage.version} · Anggo Labs · MIT</p>
             <p>Minecraft Java Edition</p>
           </div>
+          <h2>{t.launcherUpdates}</h2>
+          <button type="button" className="outline" disabled={busy} onClick={() => void run(t.checkUpdates, () => api<LauncherRelease | null>("check_launcher_update"), setLauncherRelease)}>
+            <RefreshCw size={16} /> {t.checkUpdates}
+          </button>
+          {launcherRelease !== undefined && (
+            <div className="settings-note">
+              {launcherRelease ? (launcherRelease.available ? `${t.newVersion} ${launcherRelease.latest}` : t.upToDate) : t.noRelease}
+              {launcherRelease?.available && launcherRelease.assets.map((asset) => (
+                <button className="outline small" key={asset.name} disabled={busy} onClick={() => void getUpdate(asset.name)}>
+                  <ArrowDownToLine size={15} /> {asset.name}
+                </button>
+              ))}
+              {downloadedUpdate && <p>{t.updateSaved} {downloadedUpdate}</p>}
+            </div>
+          )}
+          <button type="button" className="outline" disabled={busy} onClick={() => void run(t.releases, () => api("open_launcher_releases"))}>
+            <ExternalLink size={16} /> {t.releases}
+          </button>
         </section>
       </div>
     </>
@@ -1559,6 +1600,13 @@ type Run = (
   action: () => Promise<any>,
   after?: (data: any) => void,
 ) => Promise<void>;
+function UpdateReportView({ report, t }: { report: UpdateReport; t: Copy }) {
+  return <div className="panel manage-panel">
+    <strong>{report.available.length} {t.updatesAvailable}</strong>
+    {report.available.length > 0 && <p>{report.available.join(" · ")}</p>}
+    {report.unavailable.length > 0 && <details><summary>{report.unavailable.length} {t.updateUnavailable}</summary>{report.unavailable.map((message) => <p key={message}>{message}</p>)}</details>}
+  </div>;
+}
 function Catalog({
   kind,
   t,
@@ -1588,12 +1636,15 @@ function Catalog({
   const [source, setSource] = useState("modrinth");
   const [filter, setFilter] = useState(true);
   const [items, setItems] = useState<Project[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [filterRelaxed, setFilterRelaxed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [offset, setOffset] = useState(0);
   const [reload, setReload] = useState(0);
   const category = categories.find((c) => c.kind === kind)!;
-  const manual = source === "curseforge" && !curseforgeConfigured;
+  const indexed = source === "curseforge" && !curseforgeConfigured && kind !== "world";
+  const manual = source === "curseforge" && !curseforgeConfigured && kind === "world";
   const needsModLoader = kind === "mod" && profile?.loader === "vanilla";
   const browse = () =>
     void run(t.curseWebsite, () => api("browse_curseforge", { kind, query }));
@@ -1642,6 +1693,8 @@ function Catalog({
   useEffect(() => {
     if (manual) {
       setItems([]);
+      setHasMore(false);
+      setFilterRelaxed(false);
       setLoading(false);
       setError("");
       return;
@@ -1657,7 +1710,7 @@ function Catalog({
         setError(t.nativeOnly);
         return;
       }
-      api<Project[]>("search_catalog", {
+      api<{ items: Project[]; hasMore: boolean; filterRelaxed: boolean }>("search_catalog", {
         query,
         kind,
         source,
@@ -1665,21 +1718,27 @@ function Catalog({
         offset,
       })
         .then((results) => {
-          if (alive) setItems(results);
+          if (alive) {
+            setItems(results.items);
+            setHasMore(results.hasMore);
+            setFilterRelaxed(results.filterRelaxed);
+          }
         })
         .catch((e) => {
           if (alive) {
             setError(String(e));
             setItems([]);
+            setHasMore(false);
+            setFilterRelaxed(false);
           }
         })
         .finally(() => alive && setLoading(false));
-    }, 220);
+    }, indexed ? 450 : 220);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [query, kind, source, filter, profile?.id, offset, reload, manual]);
+  }, [query, kind, source, filter, profile?.id, offset, reload, manual, indexed]);
   return (
     <>
       <PageHeading
@@ -1763,8 +1822,9 @@ function Catalog({
             <ExternalLink size={21} />
           </div>
           <div className="manual-content">
-            <h2>{manual ? t.curseManualTitle : "CurseForge"}</h2>
-            <p>{kind === "modpack" ? t.curseManualPack : t.curseManualDesc}</p>
+            <h2>{indexed ? (kind === "mod" || kind === "modpack" ? "CurseForge · ModDex" : "CurseForge · Modpack Index") : manual ? t.curseManualTitle : "CurseForge"}</h2>
+            {indexed && <p>{t.curseMcimDesc}</p>}
+            {!indexed && <p>{kind === "modpack" ? t.curseManualPack : t.curseManualDesc}</p>}
             {profile && (
               <small>
                 {t.version}: {profile.version} · {profile.loader}
@@ -1834,6 +1894,12 @@ function Catalog({
           {t.modLoaderRequired}
         </div>
       )}
+      {!loading && filterRelaxed && (
+        <div className="banner">
+          <CircleAlert size={18} />
+          {t.curseFilterRelaxed}
+        </div>
+      )}
       {manual ? null : loading ? (
         <div
           className="center-state loading-state"
@@ -1867,52 +1933,77 @@ function Catalog({
                 <div>
                   <h3>{p.title}</h3>
                   <small>
-                    {p.author} · {formatCount(p.downloads)} {t.downloads}
+                    {p.author && `${p.author} · `}{formatCount(p.downloads)} {t.downloads}
+                    {p.source === "curseforge-mcim" && " · MCIM"}
+                    {p.source === "curseforge-index" && " · Modpack Index"}
+                    {p.source === "curseforge-moddex" && " · ModDex"}
                   </small>
                 </div>
               </div>
               <p>{p.description}</p>
               <div className="card-actions">
-                <button
-                  className="icon-btn"
-                  title={t.openProject}
-                  aria-label={t.openProject}
-                  onClick={() =>
-                    api("open_project", { source: p.source, id: p.id })
-                  }
-                >
-                  <ExternalLink size={17} />
-                </button>
-                <button
-                  className="primary small"
-                  disabled={
-                    busy || needsModLoader || (!profile && kind !== "modpack")
-                  }
-                  title={needsModLoader ? t.modLoaderRequired : undefined}
-                  onClick={() =>
-                    kind === "modpack"
-                      ? void run(
-                          t.install,
-                          () =>
-                            api<Profile>("download_pack", {
-                              project: p.id,
-                              source: p.source,
-                            }),
-                          onPack,
-                        )
-                      : profile &&
-                        void run(t.install, () =>
-                          api("install_content", {
-                            id: profile.id,
-                            project: p.id,
-                            kind: p.kind,
-                            source: p.source,
-                          }),
-                        )
-                  }
-                >
-                  <ArrowDownToLine size={16} /> {t.install}
-                </button>
+                {(p.source === "curseforge-index" || p.source === "curseforge-mcim" || p.source === "curseforge-moddex") && !p.installId ? (
+                  <button
+                    className="primary small"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(t.curseWebsite, () =>
+                        api("open_project", {
+                          source: p.source,
+                          id: p.id,
+                          kind: p.kind,
+                        }),
+                      )
+                    }
+                  >
+                    <ExternalLink size={16} /> {t.curseWebsite}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="icon-btn"
+                      title={t.openProject}
+                      aria-label={t.openProject}
+                      onClick={() => void run(t.openProject, () =>
+                        p.installId && profile && p.kind === "mod"
+                          ? api("browse_compatible_curseforge", { id: profile.id, project: p.installId, slug: p.id })
+                          : api("open_project", { source: p.source, id: p.id, kind: p.kind }),
+                      )}
+                    >
+                      <ExternalLink size={17} />
+                    </button>
+                    <button
+                      className="primary small"
+                      disabled={
+                        busy || needsModLoader || (!profile && kind !== "modpack")
+                      }
+                      title={needsModLoader ? t.modLoaderRequired : undefined}
+                      onClick={() =>
+                        kind === "modpack"
+                          ? void run(
+                              t.install,
+                              () =>
+                                api<Profile>("download_pack", {
+                                  project: p.installId ?? p.id,
+                                  source: p.installId ? "curseforge" : p.source,
+                                }),
+                              onPack,
+                            )
+                          : profile &&
+                            void run(t.install, () =>
+                              api("install_content", {
+                                id: profile.id,
+                                project: p.installId ?? p.id,
+                                kind: p.kind,
+                                source: p.installId ? "curseforge" : p.source,
+                              }),
+                            )
+                      }
+                    >
+                      <ArrowDownToLine size={16} /> {t.install}
+                    </button>
+                  </>
+                )}
               </div>
             </article>
           ))}
@@ -1928,7 +2019,7 @@ function Catalog({
               <ArrowLeft size={16} />
             </button>
           )}
-          {items.length === 24 && (
+          {!loading && hasMore && (
             <button
               className="outline"
               onClick={() => setOffset((o) => o + 24)}
@@ -1960,7 +2051,7 @@ function ManagePage({
   back: () => void;
   run: Run;
   folder: (f: string) => void;
-  exportPack: () => void;
+  exportPack: (format?: "mrpack" | "zip") => void;
   onDuplicate: () => void;
 }) {
   const [tab, setTab] = useState<
@@ -1978,12 +2069,15 @@ function ManagePage({
     { id: string; name: string; projects: unknown[] }[]
   >([]);
   const [collectionName, setCollectionName] = useState("");
+  const [audit, setAudit] = useState<{ findings: string[]; unknown: number }>({ findings: [], unknown: 0 });
+  const [updateReport, setUpdateReport] = useState<UpdateReport | null>(null);
   const fetchData = async () => {
     if (!native) return;
     try {
       const id = profile.id;
       if (tab === "mods" || tab === "screenshots")
         setFiles(await api<string[]>("list_files", { id, folder: tab }));
+      if (tab === "mods") setAudit(await api("audit_mods", { id }));
       if (tab === "backups") {
         setWorldBackups(
           await api<string[]>("backups", { id, folder: "saves" }),
@@ -2001,11 +2095,19 @@ function ManagePage({
     setFiles([]);
     void fetchData();
   }, [tab, profile.id, busy]);
+  useEffect(() => setUpdateReport(null), [profile.id]);
   const action = (
     label: string,
     command: string,
     args: Record<string, unknown> = {},
-  ) => void run(label, () => api(command, { id: profile.id, ...args }));
+  ) => {
+    setUpdateReport(null);
+    void run(label, () => api(command, { id: profile.id, ...args }));
+  };
+  const importMod = async () => {
+    const path = await open({ multiple: false, filters: [{ name: "Minecraft mod", extensions: ["jar"] }] });
+    if (typeof path === "string") action(t.importLocal, "import_local_content", { kind: "mod", path });
+  };
   return (
     <>
       <PageHeading
@@ -2102,12 +2204,22 @@ function ManagePage({
                 <RefreshCw size={16} />
                 {t.safeUpdate}
               </button>
+              <button className="outline" disabled={busy} onClick={() => void run(t.checkUpdates, () => api<UpdateReport>("check_mod_updates", { id: profile.id }), setUpdateReport)}>
+                <Search size={16} /> {t.checkUpdates}
+              </button>
+              <button className="outline" disabled={busy || profile.loader === "vanilla"} onClick={() => void importMod()}>
+                <Plus size={16} /> {t.importLocal}
+              </button>
               <button className="outline" onClick={() => folder("mods")}>
                 <FolderOpen size={16} />
                 {t.modsFolder}
               </button>
             </div>
             <p className="muted">{t.compatibility}</p>
+            {profile.loader === "forge" && <div className="banner"><span>{t.optifineHint}</span><button className="text-button" onClick={() => void run("OptiFine", () => api("open_optifine"))}>OptiFine <ExternalLink size={15} /></button></div>}
+            {updateReport && <UpdateReportView report={updateReport} t={t} />}
+            {audit.unknown > 0 && <div className="banner"><CircleAlert size={17} />{audit.unknown} {t.unknownMods}</div>}
+            {audit.findings.map((finding) => <div className="banner" key={finding}><CircleAlert size={17} />{finding}</div>)}
             {files.length === 0 ? (
               <div className="center-state compact">
                 <Blocks size={25} />
@@ -2119,6 +2231,7 @@ function ManagePage({
                   <Blocks size={17} />
                   <span>{f}</span>
                   {/\.jar(\.disabled)?$/.test(f) && (
+                    <>
                     <button
                       aria-label={f}
                       className={
@@ -2129,6 +2242,8 @@ function ManagePage({
                     >
                       <span />
                     </button>
+                    <button className="icon-btn" disabled={busy} title={t.removeMod} aria-label={`${t.removeMod} ${f}`} onClick={() => { if (confirm(t.removeModConfirm)) action(t.removeMod, "remove_mod", { name: f }); }}><Trash2 size={16} /></button>
+                    </>
                   )}
                 </div>
               ))
@@ -2246,10 +2361,11 @@ function ManagePage({
                 <Plus size={17} />
                 {t.saveCollection}
               </button>
-              <button className="outline" onClick={exportPack}>
+              <button className="outline" onClick={() => exportPack("mrpack")}>
                 <ArrowDownToLine size={18} />
                 {t.export}
               </button>
+              <button className="outline" onClick={() => exportPack("zip")}><ArrowDownToLine size={18} /> {t.exportCurseForge}</button>
             </div>
             {collectionList.map((c) => (
               <div className="file-row" key={c.id}>
@@ -2269,6 +2385,9 @@ function ManagePage({
                   <ArrowDownToLine size={16} />
                   {t.install}
                 </button>
+                <button className="icon-btn" title={t.rename} aria-label={`${t.rename} ${c.name}`} disabled={busy} onClick={() => { const name = prompt(t.collectionName, c.name); if (name?.trim()) action(t.rename, "rename_collection", { collectionId: c.id, name }); }}><Settings2 size={16} /></button>
+                <button className="icon-btn" title={t.replaceCollection} aria-label={`${t.replaceCollection} ${c.name}`} disabled={busy} onClick={() => { if (confirm(t.replaceCollectionConfirm)) action(t.replaceCollection, "save_collection", { collectionId: c.id, name: c.name }); }}><RefreshCw size={16} /></button>
+                <button className="icon-btn" title={t.deleteCollection} aria-label={`${t.deleteCollection} ${c.name}`} disabled={busy} onClick={() => { if (confirm(t.deleteCollectionConfirm)) action(t.deleteCollection, "delete_collection", { collectionId: c.id }); }}><Trash2 size={16} /></button>
               </div>
             ))}
           </>

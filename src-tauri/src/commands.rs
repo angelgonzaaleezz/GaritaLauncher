@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use garita::{
-    auth, catalog, engine,
+    auth, catalog, engine, mod_audit, release,
     storage::{Account, AccountMode, AccountSelection, Profile, Settings, Store},
     util::now,
 };
@@ -236,10 +236,10 @@ async fn search_catalog(
     source: String,
     id: Option<String>,
     offset: u32,
-) -> Reply<Vec<catalog::Project>> {
+) -> Reply<catalog::CatalogPage> {
     work(state, move |_, store| {
         let profile = id.map(|id| store.profile(&id)).transpose()?;
-        catalog::search(store, &query, &kind, &source, profile.as_ref(), offset)
+        catalog::search_page(store, &query, &kind, &source, profile.as_ref(), offset)
     })
     .await
 }
@@ -312,6 +312,22 @@ async fn browse_curseforge(kind: String, query: String) -> Reply<()> {
     open::that(url.as_str()).map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn browse_compatible_curseforge(
+    state: State<'_, Backend>,
+    id: String,
+    project: String,
+    slug: String,
+) -> Reply<()> {
+    work(state, move |_, store| {
+        let profile = store.profile(&id)?;
+        let url = catalog::compatible_curseforge_page(&profile, &project)
+            .or_else(|_| catalog::curseforge_project_website("mod", &slug))?;
+        open::that(url.as_str())?;
+        Ok(())
+    })
+    .await
+}
+#[tauri::command]
 async fn download_pack(
     app: AppHandle,
     state: State<'_, Backend>,
@@ -341,10 +357,31 @@ async fn save_collection(
     state: State<'_, Backend>,
     id: String,
     name: String,
+    collection_id: Option<String>,
 ) -> Reply<catalog::Collection> {
     work(state, move |shared, store| {
         let _guard = lock(shared)?;
-        catalog::save_collection(store, &id, &name)
+        catalog::edit_collection(store, &id, &name, collection_id.as_deref())
+    })
+    .await
+}
+#[tauri::command]
+async fn rename_collection(
+    state: State<'_, Backend>,
+    collection_id: String,
+    name: String,
+) -> Reply<()> {
+    work(state, move |shared, store| {
+        let _guard = lock(shared)?;
+        catalog::rename_collection(store, &collection_id, &name)
+    })
+    .await
+}
+#[tauri::command]
+async fn delete_collection(state: State<'_, Backend>, collection_id: String) -> Reply<()> {
+    work(state, move |shared, store| {
+        let _guard = lock(shared)?;
+        catalog::delete_collection(store, &collection_id)
     })
     .await
 }
@@ -372,6 +409,18 @@ async fn update_mods(app: AppHandle, state: State<'_, Backend>, id: String) -> R
     .await
 }
 #[tauri::command]
+async fn check_mod_updates(state: State<'_, Backend>, id: String) -> Reply<catalog::UpdateReport> {
+    work(state, move |shared, store| {
+        let _guard = lock(shared)?;
+        catalog::check_updates(store, &id)
+    })
+    .await
+}
+#[tauri::command]
+async fn audit_mods(state: State<'_, Backend>, id: String) -> Reply<mod_audit::Audit> {
+    work(state, move |_, store| mod_audit::audit(store, &id)).await
+}
+#[tauri::command]
 async fn list_files(state: State<'_, Backend>, id: String, folder: String) -> Reply<Vec<String>> {
     work(state, move |_, store| store.files(&id, &folder)).await
 }
@@ -379,9 +428,48 @@ async fn list_files(state: State<'_, Backend>, id: String, folder: String) -> Re
 async fn toggle_mod(state: State<'_, Backend>, id: String, name: String) -> Reply<()> {
     work(state, move |shared, store| {
         let _guard = lock(shared)?;
-        store.toggle(&id, &name)
+        catalog::toggle_mod(store, &id, &name)
     })
     .await
+}
+#[tauri::command]
+async fn remove_mod(state: State<'_, Backend>, id: String, name: String) -> Reply<()> {
+    work(state, move |shared, store| {
+        let _guard = lock(shared)?;
+        catalog::remove_mod(store, &id, &name)
+    })
+    .await
+}
+#[tauri::command]
+async fn check_launcher_update() -> Reply<Option<release::ReleaseInfo>> {
+    tauri::async_runtime::spawn_blocking(release::check)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(error)
+}
+#[tauri::command]
+async fn download_launcher_update(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    name: String,
+    path: String,
+) -> Reply<()> {
+    work(state, move |shared, _| {
+        let _guard = lock(shared)?;
+        progress(&app, "GaritaLauncher", 0, 1);
+        release::download_update(&name, &PathBuf::from(path))?;
+        progress(&app, "GaritaLauncher", 1, 1);
+        Ok(())
+    })
+    .await
+}
+#[tauri::command]
+async fn open_launcher_releases() -> Reply<()> {
+    release::open_releases().map_err(error)
+}
+#[tauri::command]
+async fn open_optifine() -> Reply<()> {
+    open::that("https://optifine.net/downloads").map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn backup(state: State<'_, Backend>, id: String, folder: String) -> Reply<String> {
@@ -420,14 +508,21 @@ async fn log(state: State<'_, Backend>, id: String) -> Reply<Value> {
     .await
 }
 #[tauri::command]
-async fn open_project(source: String, id: String) -> Reply<()> {
+async fn open_project(source: String, id: String, kind: Option<String>) -> Reply<()> {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err("Invalid project ID".into());
     }
-    let url = if source == "curseforge" {
+    let url = if matches!(
+        source.as_str(),
+        "curseforge-index" | "curseforge-mcim" | "curseforge-moddex"
+    ) {
+        catalog::curseforge_project_website(kind.as_deref().unwrap_or(""), &id)
+            .map_err(error)?
+            .to_string()
+    } else if source == "curseforge" {
         format!("https://www.curseforge.com/projects/{id}")
     } else {
         format!("https://modrinth.com/project/{id}")
@@ -505,14 +600,24 @@ pub fn run() {
             import_local_content,
             import_local_instance,
             browse_curseforge,
+            browse_compatible_curseforge,
             download_pack,
             export_pack,
             collections,
             save_collection,
+            rename_collection,
+            delete_collection,
             apply_collection,
             update_mods,
+            check_mod_updates,
+            audit_mods,
             list_files,
             toggle_mod,
+            remove_mod,
+            check_launcher_update,
+            download_launcher_update,
+            open_launcher_releases,
+            open_optifine,
             backup,
             backups,
             restore,
